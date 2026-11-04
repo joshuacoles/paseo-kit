@@ -12,7 +12,7 @@ complete, self-contained Paseo plugin project.
 
 | ID | Name | What it does |
 | --- | --- | --- |
-| [`host-monitor`](plugins/host-monitor) | Host monitor | CPU, RAM, disk and network speed of the daemon host in the sidebar footer, with a history popover. |
+| [`host-monitor`](plugins/host-monitor) | Host monitor | CPU, RAM, disk, disk I/O and network speed of the daemon host in the sidebar footer, with a history popover. |
 | [`ccusage-stats`](plugins/ccusage-stats) | Token usage | Token usage and estimated cost of your coding agents via [ccusage](https://github.com/ccusage/ccusage): today's total, day/week/month breakdown by agent, a per-session composer pill, and optional Claude plan limits. |
 | [`file-download`](plugins/file-download) | Download file | Cmd+S or Ctrl+S downloads the file you are previewing, including files outside the workspace such as `/tmp`. |
 | [`tab-recovery`](plugins/tab-recovery) | Closed agents | Lists the agents whose tab was closed (which archives them) in the current workspace and reopens one with a press. |
@@ -21,10 +21,10 @@ complete, self-contained Paseo plugin project.
 
 ### host-monitor
 
-- One sidebar footer line: CPU, RAM and disk percentage with small meters, then download and upload speed under one icon.
-- Yellow above 70%, red above 90%; on a narrow sidebar network speed is dropped first, then disk.
-- Popover with about three minutes of history per metric, usage of each local disk, uptime and load average.
-- Samples every 2 s on the daemon, keeps history in memory. Network speed needs Linux.
+- One sidebar footer line: CPU, RAM, disk and disk I/O busy percentage with small meters, then download and upload speed under one icon.
+- Yellow above 70%, red above 90%; on a narrow sidebar network speed is dropped first, then disk space, then disk I/O.
+- Popover with about three minutes of history per metric, including disk read/write speed and IOPS, usage of each local disk, uptime and load average.
+- Samples every 2 s on the daemon, keeps history in memory. Network speed and disk I/O need Linux.
 
 ### ccusage-stats
 
@@ -116,7 +116,7 @@ paseo-kit does not vendor any third-party code. Dependencies are declared per pl
 | [Paseo](https://github.com/getpaseo/paseo) daemon and app | >= 0.11.1 | Declared as `requirements.paseo` in each `paseo-plugin.json`. |
 | Node.js and npm | Node 22+ recommended | On the daemon host, for installing dependencies and the `ccusage-stats` build step. |
 | `paseo` CLI | same as the daemon | On the daemon's PATH, for `tab-recovery` to restore agents. Present with a standard install. |
-| Linux `/proc` | - | `host-monitor` network speed, available memory and the disk list. Other systems show CPU, RAM and the root disk only. |
+| Linux `/proc` | - | `host-monitor` network speed, disk I/O, available memory and the disk list. Other systems show CPU, RAM and the root disk only. |
 | ffmpeg (ffprobe optional) | 6 or later recommended | On the daemon host for `media-studio`, with libx264; also on any SSH host whose files it previews. |
 | `ssh` client | - | Only for `media-studio` files on SSH hosts; keys must work without a prompt. |
 

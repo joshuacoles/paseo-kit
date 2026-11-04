@@ -29,6 +29,14 @@ export function formatCompactRate(bytesPerSec: number): string {
   return "";
 }
 
+/** "0", "42", "1.2K" operations per second. */
+export function formatOps(opsPerSec: number): string {
+  const value = Math.max(opsPerSec, 0);
+  if (value < 999.5) return `${Math.round(value)}`;
+  if (value < 9950) return `${(value / 1000).toFixed(1)}K`;
+  return `${Math.round(value / 1000)}K`;
+}
+
 export function formatUptime(seconds: number): string {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);

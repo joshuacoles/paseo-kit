@@ -10,7 +10,7 @@ import {
   type PressableStateCallbackType,
 } from "react-native";
 import type { hostStatsRpc } from "../shared/stats";
-import { formatBytes, formatCompactRate, formatPercent, formatRate, formatUptime } from "./format";
+import { formatBytes, formatCompactRate, formatOps, formatPercent, formatRate, formatUptime } from "./format";
 import {
   Meter,
   Sparkline,
@@ -40,7 +40,7 @@ const PAIR_SEPARATOR_WIDTH = 8;
 
 type HostStats = RpcOutput<typeof hostStatsRpc>;
 
-type MetricKey = "cpu" | "memory" | "disk" | "network";
+type MetricKey = "cpu" | "memory" | "disk" | "io" | "network";
 
 /** Which metrics fit, and whether the percentages get meters. */
 interface LineLayout {
@@ -58,11 +58,11 @@ interface Metric {
   severity?: Severity;
 }
 
-// On a narrow sidebar, network goes first, then disk; CPU and RAM always stay.
-const DROP_ORDER: readonly MetricKey[] = ["network", "disk"];
+// On a narrow sidebar, network goes first, then disk space, then disk I/O; CPU and RAM always stay.
+const DROP_ORDER: readonly MetricKey[] = ["network", "disk", "io"];
 
 function metricsOf(stats: HostStats): Metric[] {
-  const { current, memory, network, disks } = stats;
+  const { current, memory, network, disks, diskIo } = stats;
   const ram = memoryPercent(memory);
   const metrics: Metric[] = [
     {
@@ -88,6 +88,15 @@ function metricsOf(stats: HostStats): Metric[] {
       texts: [formatPercent(percent)],
       percent,
       severity: percentSeverity(percent),
+    });
+  }
+  if (diskIo && diskIo.devices.length > 0) {
+    metrics.push({
+      key: "io",
+      icon: "Gauge",
+      texts: [formatPercent(current.ioBusyPercent)],
+      percent: current.ioBusyPercent,
+      severity: percentSeverity(current.ioBusyPercent),
     });
   }
   if (network) {
@@ -215,13 +224,14 @@ function triggerStyle(theme: PluginTheme) {
 }
 
 function describe(stats: HostStats): string {
-  const { current, memory, network, disks } = stats;
+  const { current, memory, network, disks, diskIo } = stats;
   const parts = [
     `CPU ${formatPercent(current.cpuPercent)}`,
     `memory ${formatPercent(memoryPercent(memory))}`,
   ];
   if (memory.pressure) parts.push(`memory pressure ${memory.pressure}`);
   if (disks.length > 0) parts.push(`disk ${formatPercent(sumDisks(disks).percent)}`);
+  if (diskIo && diskIo.devices.length > 0) parts.push(`disk I/O busy ${formatPercent(current.ioBusyPercent)}`);
   if (network) {
     parts.push(
       `download ${formatRate(current.rxBytesPerSec)}`,
@@ -389,6 +399,39 @@ function DiskSection({ theme, disks }: { theme: PluginTheme; disks: HostStats["d
   );
 }
 
+function DiskIoSection({ theme, stats }: { theme: PluginTheme; stats: HostStats }) {
+  const { current, history, diskIo } = stats;
+  const device = diskIo?.busiestDevice ?? diskIo?.devices[0];
+  return (
+    <>
+      <PreviewRow
+        theme={theme}
+        icon="Gauge"
+        label={device ? `Disk I/O busy · ${device}` : "Disk I/O busy"}
+        value={formatPercent(current.ioBusyPercent)}
+        color={loadColor(theme, current.ioBusyPercent)}
+        values={history.map((s) => s.ioBusyPercent)}
+      />
+      <PreviewRow
+        theme={theme}
+        icon="BookOpen"
+        label={`Disk read · ${formatOps(current.ioReadOpsPerSec)} IOPS`}
+        value={formatRate(current.ioReadBytesPerSec)}
+        color={theme.colors.accent}
+        values={scaleToPeak(history, (s) => s.ioReadBytesPerSec)}
+      />
+      <PreviewRow
+        theme={theme}
+        icon="PenLine"
+        label={`Disk write · ${formatOps(current.ioWriteOpsPerSec)} IOPS`}
+        value={formatRate(current.ioWriteBytesPerSec)}
+        color={theme.colors.accent}
+        values={scaleToPeak(history, (s) => s.ioWriteBytesPerSec)}
+      />
+    </>
+  );
+}
+
 function HostPopover({ theme, layout }: PluginPopoverProps) {
   const { data } = useHostStats();
   const rootStyle = {
@@ -405,7 +448,7 @@ function HostPopover({ theme, layout }: PluginPopoverProps) {
     );
   }
 
-  const { current, history, memory, network, disks } = data;
+  const { current, history, memory, network, disks, diskIo } = data;
 
   return (
     <View style={rootStyle}>
@@ -453,6 +496,7 @@ function HostPopover({ theme, layout }: PluginPopoverProps) {
           />
         </>
       ) : null}
+      {diskIo && diskIo.devices.length > 0 ? <DiskIoSection theme={theme} stats={data} /> : null}
       {disks.length > 0 ? <DiskSection theme={theme} disks={disks} /> : null}
     </View>
   );

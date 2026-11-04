@@ -7,6 +7,13 @@ const sampleSchema = z.object({
   memoryPercent: z.number(),
   rxBytesPerSec: z.number(),
   txBytesPerSec: z.number(),
+  /** Summed over all physical disks. */
+  ioReadBytesPerSec: z.number(),
+  ioWriteBytesPerSec: z.number(),
+  ioReadOpsPerSec: z.number(),
+  ioWriteOpsPerSec: z.number(),
+  /** Share of the interval the busiest disk had requests in flight, like iostat's %util. */
+  ioBusyPercent: z.number(),
 });
 
 const diskSchema = z.object({
@@ -44,6 +51,10 @@ export const hostStatsRpc = defineRpc({
       .object({ rxTotalBytes: z.number(), txTotalBytes: z.number() })
       .nullable(),
     disks: z.array(diskSchema),
+    /** Null where /proc/diskstats is missing, i.e. not Linux. */
+    diskIo: z
+      .object({ devices: z.array(z.string()), busiestDevice: z.string().nullable() })
+      .nullable(),
     sampleIntervalMs: z.number(),
     current: sampleSchema,
     history: z.array(sampleSchema),
