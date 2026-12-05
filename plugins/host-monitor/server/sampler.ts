@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import os from "node:os";
 import { promisify } from "node:util";
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { hostStatsRpc } from "../shared/stats";
+import { diskActivity, readDiskCounters, readPhysicalDisks } from "./disk-io";
 import type { DiskUsage, HostSample, MemoryPressure, MemoryUsage } from "../shared/stats";
 
 const execFileAsync = promisify(execFile);
@@ -15,10 +16,6 @@ const DISK_INTERVAL_MS = 30_000;
 const HISTORY_LENGTH = 90;
 // Virtual interfaces mirror traffic already counted on the physical one.
 const IGNORED_INTERFACE = /^(lo|veth|docker|br-|virbr)/;
-// Block devices that are not disks, or only mirror I/O already counted on one.
-const IGNORED_BLOCK_DEVICE = /^(loop|ram|zram|nbd)/;
-// /proc/diskstats counts sectors of 512 bytes whatever the device's real sector size.
-const DISKSTATS_SECTOR_BYTES = 512;
 // Read-only images (snap packages, CDs) are always full and are not space anyone can run out of.
 const IGNORED_DISK_FS = new Set(["squashfs", "iso9660", "udf", "erofs"]);
 // A stuck macOS tool must not hold up the sample; the previous reading is kept instead.
@@ -171,112 +168,6 @@ function readNetworkTotals(): NetworkTotals | null {
   return { rx, tx };
 }
 
-interface DiskCounters {
-  reads: number;
-  writes: number;
-  readBytes: number;
-  writeBytes: number;
-  /** Milliseconds the device had at least one request in flight. */
-  busyMs: number;
-}
-
-/**
- * Linux: the whole disks under /sys/block. Partitions are not listed there; device-mapper and md
- * devices are, but they have the disks below them as slaves, so their I/O is already counted.
- */
-function readPhysicalDisks(): Set<string> {
-  const names = new Set<string>();
-  let entries: string[];
-  try {
-    entries = readdirSync("/sys/block");
-  } catch {
-    return names;
-  }
-  for (const name of entries) {
-    if (IGNORED_BLOCK_DEVICE.test(name)) continue;
-    try {
-      if (readdirSync(`/sys/block/${name}/slaves`).length > 0) continue;
-    } catch {
-      // No slaves directory: a plain disk.
-    }
-    names.add(name);
-  }
-  return names;
-}
-
-/** Linux: per-disk counters from /proc/diskstats, for the disks `readPhysicalDisks` finds. */
-function readDiskCounters(): Map<string, DiskCounters> | null {
-  let raw: string;
-  try {
-    raw = readFileSync("/proc/diskstats", "utf8");
-  } catch {
-    return null;
-  }
-  const disks = readPhysicalDisks();
-  const counters = new Map<string, DiskCounters>();
-  for (const line of raw.split("\n")) {
-    // major minor name reads merged sectors ms writes merged sectors ms in-flight io_ms ...
-    const [, , name, ...rest] = line.trim().split(/\s+/);
-    if (!name || !disks.has(name) || rest.length < 10) continue;
-    const fields = rest.map(Number);
-    counters.set(name, {
-      reads: fields[0] ?? 0,
-      readBytes: (fields[2] ?? 0) * DISKSTATS_SECTOR_BYTES,
-      writes: fields[4] ?? 0,
-      writeBytes: (fields[6] ?? 0) * DISKSTATS_SECTOR_BYTES,
-      busyMs: fields[9] ?? 0,
-    });
-  }
-  return counters;
-}
-
-interface DiskActivity {
-  readBytesPerSec: number;
-  writeBytesPerSec: number;
-  readOpsPerSec: number;
-  writeOpsPerSec: number;
-  busyPercent: number;
-  busiestDisk: string | null;
-}
-
-const IDLE_DISKS: DiskActivity = {
-  readBytesPerSec: 0,
-  writeBytesPerSec: 0,
-  readOpsPerSec: 0,
-  writeOpsPerSec: 0,
-  busyPercent: 0,
-  busiestDisk: null,
-};
-
-/**
- * Throughput and operations summed over all disks; busy time, like iostat's %util, from the
- * busiest one, since one saturated disk stalls whatever waits on it however idle the others are.
- */
-function diskActivity(
-  previous: Map<string, DiskCounters> | null,
-  next: Map<string, DiskCounters> | null,
-  seconds: number,
-): DiskActivity {
-  if (!previous || !next) return IDLE_DISKS;
-  const activity = { ...IDLE_DISKS };
-  const rate = (delta: number) => Math.max(delta, 0) / seconds;
-  for (const [name, now] of next) {
-    const before = previous.get(name);
-    // A disk that just appeared has no baseline yet.
-    if (!before) continue;
-    activity.readBytesPerSec += rate(now.readBytes - before.readBytes);
-    activity.writeBytesPerSec += rate(now.writeBytes - before.writeBytes);
-    activity.readOpsPerSec += rate(now.reads - before.reads);
-    activity.writeOpsPerSec += rate(now.writes - before.writes);
-    const busyPercent = Math.min((rate(now.busyMs - before.busyMs) / 1000) * 100, 100);
-    if (activity.busiestDisk === null || busyPercent > activity.busyPercent) {
-      activity.busyPercent = busyPercent;
-      activity.busiestDisk = name;
-    }
-  }
-  return activity;
-}
-
 interface Mount {
   device: string;
   mount: string;
@@ -351,7 +242,9 @@ export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
   let previousNet = readNetworkTotals();
   let previousAt = Date.now();
   let networkTotals = previousNet;
-  let previousDisks = readDiskCounters();
+  // Listing /sys/block costs a read per device; it is refreshed with the disk usage, not every tick.
+  let physicalDisks = readPhysicalDisks();
+  let previousDisks = readDiskCounters(physicalDisks);
   let busiestDisk: string | null = null;
   let disks: DiskUsage[] = [];
   let diskRead: Promise<void> | null = null;
@@ -380,7 +273,7 @@ export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
     const idleDelta = cpu.idle - previousCpu.idle;
     if (isMac) void refreshMacMemory();
     memory = macMemory ?? readMemory();
-    const diskCounters = readDiskCounters();
+    const diskCounters = readDiskCounters(physicalDisks);
     const io = diskActivity(previousDisks, diskCounters, seconds);
 
     const sample: HostSample = {
@@ -409,6 +302,7 @@ export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
   const refreshDisks = () => {
     // A slow disk must not pile up reads behind it.
     if (diskRead) return;
+    physicalDisks = readPhysicalDisks();
     diskRead = readDisks()
       .then((next) => {
         disks = next;
