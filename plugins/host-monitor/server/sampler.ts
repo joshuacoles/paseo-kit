@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { hostStatsRpc } from "../shared/stats";
 import { diskActivity, readDiskCounters, readPhysicalDisks } from "./disk-io";
+import { readNetworkTotals } from "./network";
 import type { DiskUsage, HostSample, MemoryPressure, MemoryUsage } from "../shared/stats";
 
 const execFileAsync = promisify(execFile);
@@ -14,8 +15,6 @@ const SAMPLE_INTERVAL_MS = 2000;
 // Disk usage moves slowly; there is no point in asking the kernel every two seconds.
 const DISK_INTERVAL_MS = 30_000;
 const HISTORY_LENGTH = 90;
-// Virtual interfaces mirror traffic already counted on the physical one.
-const IGNORED_INTERFACE = /^(lo|veth|docker|br-|virbr)/;
 // Read-only images (snap packages, CDs) are always full and are not space anyone can run out of.
 const IGNORED_DISK_FS = new Set(["squashfs", "iso9660", "udf", "erofs"]);
 // A stuck macOS tool must not hold up the sample; the previous reading is kept instead.
@@ -26,11 +25,6 @@ const MAC_PRESSURE_LEVELS: Record<string, MemoryPressure> = { "1": "normal", "2"
 interface CpuTimes {
   idle: number;
   total: number;
-}
-
-interface NetworkTotals {
-  rx: number;
-  tx: number;
 }
 
 /**
@@ -147,25 +141,6 @@ async function readMacMemory(): Promise<MemoryUsage | null> {
   ]);
   const memory = vmStat === null ? null : macMemoryFromVmStat(vmStat, totalBytes);
   return memory ? { ...memory, pressure } : null;
-}
-
-function readNetworkTotals(): NetworkTotals | null {
-  let raw: string;
-  try {
-    raw = readFileSync("/proc/net/dev", "utf8");
-  } catch {
-    return null;
-  }
-  let rx = 0;
-  let tx = 0;
-  for (const line of raw.split("\n").slice(2)) {
-    const [name, counters] = line.split(":");
-    if (!name || !counters || IGNORED_INTERFACE.test(name.trim())) continue;
-    const fields = counters.trim().split(/\s+/).map(Number);
-    rx += fields[0] ?? 0;
-    tx += fields[8] ?? 0;
-  }
-  return { rx, tx };
 }
 
 interface Mount {
